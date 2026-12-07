@@ -172,8 +172,8 @@ def run(split: str, limit: int | None, tag: str, prompt_file: str | None, conver
                             js, cs, policy, conversation_id=conv, wiki_root=OUT / "wiki",
                             proposals_dir=work / "state" / "proposals-docs", merge_threads=True)
                     break
-            print("Spark busy; waiting 300s", flush=True)
-            time.sleep(300)
+            print("Spark busy; waiting 30s", flush=True)
+            time.sleep(30)
         result = {k: (dict(v) if isinstance(v, defaultdict) else v) for k, v in result.items()}
         print(f"{conv} {time.time() - started:.0f}s windows_sent={result['windows_sent_to_model']} "
               f"failed={result['windows_failed']} oversize={result['windows_oversize']} "
@@ -206,7 +206,7 @@ def dump(work: Path, manifest: dict) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["prepare", "run"])
-    ap.add_argument("--split", choices=["tune", "dev", "held"])
+    ap.add_argument("--split", choices=["tune", "dev", "held", "pool"])  # pool = tune+dev, with --conversation
     ap.add_argument("--limit", type=int)
     ap.add_argument("--tag", default="base")
     ap.add_argument("--prompt-file")

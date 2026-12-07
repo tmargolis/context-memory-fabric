@@ -55,6 +55,7 @@ OUT = S.J.STATE / "extract-tune"  # tuner artifacts: history, proposals (private
 PROMPTS = TUNE / "prompts"
 CONTAINER_TUNE = "/data/cmf/imports/extract_tune"  # the same folder inside cmf-server
 RETENTION_WEIGHT = 1.0
+SUPPRESS_WEIGHT = 0.5  # round 2: credit for no longer emitting Todd's (non-duplicate) rejects
 os.environ.setdefault("DSPY_CACHEDIR", str(OUT / "cache"))
 
 import dspy  # noqa: E402
@@ -170,6 +171,30 @@ def slice_conversations(n: int) -> list[str]:
     return withapp[:k] + without[:n - min(k, len(withapp))]
 
 
+def pool_slice(n: int) -> list[str]:
+    """Round 2: a deterministic slice of tune+dev, stratified by each conversation's dominant reject cause
+    (Todd's causes), allocated in proportion to the pool so no single cause dominates as duplicates did in
+    round 1's slice. Conversations with no rejects form their own stratum."""
+    from collections import Counter, defaultdict
+    manifest = json.loads((TUNE / "manifest.json").read_text())
+    pool = {c for c, m in manifest["conversations"].items() if m["split"] in S.POOL}
+    causes = defaultdict(Counter)
+    for line in (TUNE / "gold.jsonl").read_text().splitlines():
+        g = json.loads(line)
+        if g["conversation_id"] in pool and g["verdict"] == "reject":
+            causes[g["conversation_id"]][g.get("cause") or "other"] += 1
+    key = lambda c: hashlib.sha1(c.encode()).hexdigest()
+    strata = defaultdict(list)
+    for c in sorted(pool, key=key):
+        cc = causes.get(c)
+        strata[min(cc, key=lambda k: (-cc[k], k)) if cc else "no_reject"].append(c)
+    quota = {s: n * len(m) / len(pool) for s, m in strata.items()}
+    take = {s: int(q) for s, q in quota.items()}
+    for s in sorted(quota, key=lambda s: quota[s] - take[s], reverse=True)[: n - sum(take.values())]:
+        take[s] += 1
+    return sorted(c for s, m in strata.items() for c in m[: take[s]])
+
+
 def split_conversations(split: str) -> list[str]:
     manifest = json.loads((TUNE / "manifest.json").read_text())
     return sorted(c for c, m in manifest["conversations"].items() if m["split"] == split)
@@ -201,14 +226,21 @@ def evaluate(name: str, ep_text: str, split: str, convs: list[str]) -> dict:
     retention = rec["retained"] / rec["approved_gold"] if rec["approved_gold"] else 1.0
     rep["retention"] = round(retention, 4)
     rep["reward"] = round(rep["approve_share"] - RETENTION_WEIGHT * (1 - retention), 4)
+    nd = rec["rejected_gold_nondup"]
+    rep["suppression"] = round(rec["rejected_gold_nondup_suppressed"] / nd, 4) if nd else 0.0
+    rep["reward_v2"] = round(rep["reward"] + SUPPRESS_WEIGHT * rep["suppression"], 4)
     rep["replay_minutes"] = round((time.time() - t0) / 60, 1)
     with (OUT / "history.jsonl").open("a") as f:
         f.write(json.dumps({"name": name, "split": split, "conversations": len(convs), "tag": tag,
                             "candidates": rep["candidates"], "approve_share": rep["approve_share"],
                             "retained": rec["retained"], "approved_gold": rec["approved_gold"],
-                            "retention": rep["retention"], "reward": rep["reward"], "at": time.strftime("%F %T")}) + "\n")
+                            "retention": rep["retention"], "reward": rep["reward"],
+                            "suppressed": rec["rejected_gold_nondup_suppressed"], "rejected_nondup": nd,
+                            "suppression": rep["suppression"], "reward_v2": rep["reward_v2"],
+                            "at": time.strftime("%F %T")}) + "\n")
     print(f"  {name}: candidates {rep['candidates']}, approve_share {rep['approve_share']}, retained "
-          f"{rec['retained']}/{rec['approved_gold']}, reward {rep['reward']}", flush=True)
+          f"{rec['retained']}/{rec['approved_gold']}, suppressed {rec['rejected_gold_nondup_suppressed']}/{nd}, "
+          f"reward {rep['reward']}, reward_v2 {rep['reward_v2']}", flush=True)
     return rep
 
 
@@ -259,6 +291,9 @@ def main() -> int:
     ap.add_argument("--prompt", help="check: a prompt name under prompts/ (episode instructions), or 'baseline'")
     ap.add_argument("--split", default="dev", choices=["tune", "dev", "held"])
     ap.add_argument("--confirm-held", action="store_true", help="required to touch the held-out gate set")
+    ap.add_argument("--pool", action="store_true", help="round 2: slice tune+dev stratified by reject cause")
+    ap.add_argument("--label", default="", help="suffix for a repeat run of the same prompt, e.g. _r2")
+    ap.add_argument("--list-slice", action="store_true", help="print the slice's counts and exit (no replay)")
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     assert compose(X._EPISODE_INSTRUCTIONS) == X._EXTRACT_SYSTEM, "prompt composition no longer matches extract.py"
@@ -273,9 +308,17 @@ def main() -> int:
         print(json.dumps({k: v for k, v in rep.items() if not k.startswith("_")}, indent=1))
         return 0
 
-    convs = slice_conversations(args.slice)
+    convs = pool_slice(args.slice) if args.pool else slice_conversations(args.slice)
+    src, tag_part = ("pool", f"pool{args.slice}") if args.pool else ("tune", f"slice{args.slice}")
+    if args.list_slice:
+        from collections import Counter
+        rows = [json.loads(l) for l in (TUNE / "gold.jsonl").read_text().splitlines()]
+        rows = [r for r in rows if r["conversation_id"] in set(convs)]
+        print(f"{len(convs)} conversations, {len(rows)} gold: "
+              f"{dict(Counter(r['verdict'] if r['verdict'] == 'approve' else 'reject:' + (r.get('cause') or 'other') for r in rows))}")
+        return 0
     best_ep, best_name = X._EPISODE_INSTRUCTIONS, "baseline"
-    best = evaluate(f"baseline_slice{args.slice}", best_ep, "tune", convs)
+    best = evaluate(f"baseline_{tag_part}{args.label}", best_ep, src, convs)
     if args.mode == "baseline":
         return 0
     (OUT / "proposals").mkdir(exist_ok=True)

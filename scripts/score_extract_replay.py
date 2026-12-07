@@ -75,6 +75,13 @@ def coverage(gold: str, cand: str) -> float:
     return max(share(gold), sum(share(p) for p in parts(gold)) / len(parts(gold)))
 
 
+POOL = ("tune", "dev")  # round 2 tunes on tune+dev; held and the temporal set stay out
+
+
+def in_split(conv_split: str | None, split: str) -> bool:
+    return conv_split in POOL if split == "pool" else conv_split == split
+
+
 def load_candidates(run_dir: Path, split: str, convs: set[str] | None = None) -> list[dict]:
     manifest = json.loads((TUNE / "manifest.json").read_text())
     con = sqlite3.connect(f"file:{run_dir / 'journal.db'}?mode=ro", uri=True)
@@ -87,7 +94,7 @@ def load_candidates(run_dir: Path, split: str, convs: set[str] | None = None) ->
         "AND m.superseded_by IS NULL ORDER BY m.event_date, e.conversation_id, m.memory_id").fetchall()
     out = []
     for r in rows:
-        if manifest["conversations"].get(r["conversation_id"], {}).get("split") != split:
+        if not in_split(manifest["conversations"].get(r["conversation_id"], {}).get("split"), split):
             continue
         if convs is not None and r["conversation_id"] not in convs:
             continue
@@ -115,9 +122,10 @@ def load_gold(split: str, convs: set[str] | None = None) -> list[dict]:
     gold = []
     for line in (TUNE / "gold.jsonl").read_text().splitlines():
         g = json.loads(line)
-        if manifest["conversations"][g["conversation_id"]]["split"] == split and (convs is None or g["conversation_id"] in convs):
+        if in_split(manifest["conversations"][g["conversation_id"]]["split"], split) and (convs is None or g["conversation_id"] in convs):
             gold.append({
                 "id": g["item_id"], "conversation_id": g["conversation_id"], "verdict": g["verdict"],
+                "cause": g.get("cause"),
                 "item": {"statement": g["statement"], "kind": g["reasoning_kind"], "confidence": g["confidence"],
                          "policy_version": "1.7", "harness": g["harness"]},
             })
@@ -232,7 +240,8 @@ def score_run(tag: str, split: str, convs: set[str] | None = None, model: str = 
         bs, bc = max(sims, key=lambda t: t[0], default=(0.0, None))
         cs, cc = max(covs, key=lambda t: t[0], default=(0.0, None))
         matched = bc if bs >= MATCH else (cc if cs >= COVER else None)
-        gold_rows.append({"id": g["id"], "verdict": g["verdict"], "matched": bool(matched), "sim": round(bs, 3),
+        gold_rows.append({"id": g["id"], "verdict": g["verdict"], "cause": g.get("cause"),
+                          "matched": bool(matched), "sim": round(bs, 3),
                           "cover": round(cs, 3), "replay_id": matched["id"] if matched else None,
                           "replay_judge": cv.get(matched["id"]) if matched else None})
     appr = [r for r in gold_rows if r["verdict"] == "approve"]
@@ -244,6 +253,10 @@ def score_run(tag: str, split: str, convs: set[str] | None = None, model: str = 
         "rejected_gold": len(rej),
         "rejected_gold_still_emitted": sum(r["matched"] for r in rej),
         "rejected_gold_emitted_and_judge_approved": sum(r["replay_judge"] == "approve" for r in rej),
+        # Suppression of Todd's rejects, duplicates left out: a duplicate repeats content an approved candidate
+        # already covers, so it always "matches"; the judge (earlier_same_thread) scores duplicates instead.
+        "rejected_gold_nondup": sum(r["cause"] != "duplicate" for r in rej),
+        "rejected_gold_nondup_suppressed": sum(r["cause"] != "duplicate" and not r["matched"] for r in rej),
     }
     (jdir / f"report_{suffix}.json").write_text(json.dumps({"report": report, "gold_rows": gold_rows}, indent=1))
     if detail:
@@ -254,7 +267,7 @@ def score_run(tag: str, split: str, convs: set[str] | None = None, model: str = 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--tag", required=True)
-    ap.add_argument("--split", required=True, choices=["tune", "dev", "held"])
+    ap.add_argument("--split", required=True, choices=["tune", "dev", "held", "pool"])
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--no-calibration", action="store_true", help="skip the calibration block")
