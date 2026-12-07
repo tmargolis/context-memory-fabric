@@ -353,7 +353,7 @@ wheels = [
 
 [[package]]
 name = "context-memory-fabric"
-version = "1.0.8"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "graphiti-core", extra = ["anthropic", "falkordb", "google-genai"] },
