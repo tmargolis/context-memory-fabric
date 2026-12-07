@@ -1727,7 +1727,7 @@
   "confirm_review_recommendations": {
     "name": "confirm_review_recommendations",
     "title": "Confirm Review Recommendations",
-    "description": "Confirm a nightly review run and make it live: record the verdicts, apply the approved docs,\n    and start promoting the approved episodes. One call does all three.\n\n    WHEN TO USE:\n    - Only when the user says yes to a run (\"yes\", \"confirm\", \"yes but EP3 approve and skip DOC1\").\n      That one yes covers the verdicts, the doc applies and the promotion: don't ask again, and\n      don't call apply_doc_proposal or promote_approved_episodes afterwards. Never on your own initiative.\n\n    CRITICAL SAFETY CONTRACT:\n    - Verdicts go through the same functions a person uses. Flagged items without an override, and\n      skipped items, stay in the queue.\n    - Approved docs are written to the wiki (no dry run) and committed there, exactly as reviewed.\n      A doc the apply guards refuse (its page changed since) is reported and stays approved,\n      unapplied.\n    - Approved episodes are promoted by a background process, one at a time and each waiting for\n      the Spark slot (1-4 minutes apiece); its log path is in the reply.\n    ",
+    "description": "Confirm a nightly review run and make it live: record the verdicts, apply the approved docs,\n    and start promoting the approved episodes. One call does all three.\n\n    Refuses, changing nothing, when the verdicts (with overrides and skips) would reject an item as\n    covered by another item that is rejected too. Show the user the pairs and ask which to keep;\n    pass allow_chained_rejections only if they say losing both is intended.\n\n    WHEN TO USE:\n    - Only when the user says yes to a run (\"yes\", \"confirm\", \"yes but EP3 approve and skip DOC1\").\n      That one yes covers the verdicts, the doc applies and the promotion: don't ask again, and\n      don't call apply_doc_proposal or promote_approved_episodes afterwards. Never on your own initiative.\n\n    CRITICAL SAFETY CONTRACT:\n    - Verdicts go through the same functions a person uses. Flagged items without an override, and\n      skipped items, stay in the queue.\n    - Approved docs are written to the wiki (no dry run) and committed there, exactly as reviewed.\n      A doc the apply guards refuse (its page changed since) is reported and stays approved,\n      unapplied.\n    - Approved episodes are promoted by a background process, one at a time and each waiting for\n      the Spark slot (1-4 minutes apiece); its log path is in the reply.\n    ",
     "input_schema": {
       "properties": {
         "run_id": {
@@ -1787,6 +1787,12 @@
           "default": null,
           "description": "Who is confirming. Defaults to CMF_REVIEWER, else the OS login name.",
           "title": "Reviewer"
+        },
+        "allow_chained_rejections": {
+          "default": false,
+          "description": "Only when the user says so: confirm even though an item rejected as a duplicate of (or covered by) another item would lose its content because that item is rejected too.",
+          "title": "Allow Chained Rejections",
+          "type": "boolean"
         }
       },
       "title": "confirm_review_recommendationsArguments",

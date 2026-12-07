@@ -33,6 +33,7 @@ import uuid
 
 from server.core.env import review_rules_path
 from server.journal.store import DEFAULT_JOURNAL_PATH
+from server.review.chains import broken_coverage, describe, describe_unnamed, unnamed_cover
 from server.review.duplicates import find_duplicates
 
 VERDICTS = ("approve", "reject", "flag")
@@ -327,6 +328,32 @@ def build_batch(
 # --- record -----------------------------------------------------------------------
 
 
+def _run_verdicts(store: RecommendationStore, run_id: str) -> dict[str, tuple[str, str]]:
+    """label -> (verdict, reason) as the run stands: the user's final verdict once decided;
+    an item left in the queue (skipped, closed, flagged) counts as 'flag', i.e. kept."""
+    out: dict[str, tuple[str, str]] = {}
+    for r in store.recommendations(run_id):
+        if r["status"] in ("confirmed", "overridden"):
+            v = r["final_verdict"] or r["verdict"]
+        elif r["status"] == "pending":
+            v = r["verdict"]
+        else:
+            v = "flag"
+        out[r["label"]] = (v, r["reason"])
+    return out
+
+
+def _other_run_verdicts(store: RecommendationStore, run_id: str) -> dict[str, dict[str, tuple[str, str]]]:
+    """Verdicts of the other unconfirmed runs, by run name ('Nov 29'), for cross-run references."""
+    out: dict[str, dict[str, tuple[str, str]]] = {}
+    for other in store.unconfirmed_runs():
+        if other == run_id:
+            continue
+        run = store.run(other)
+        out.setdefault(_run_name(run["started_at"] if run else None), {}).update(_run_verdicts(store, other))
+    return out
+
+
 def record(store: RecommendationStore, run_id: str, recommendations: list[dict[str, Any]],
            proposals_dir: Optional[Path] = None) -> dict[str, Any]:
     """Validate and store a run's recommendations; return the morning summary."""
@@ -361,10 +388,26 @@ def record(store: RecommendationStore, run_id: str, recommendations: list[dict[s
             errors.append(f"{item['label']}: rebuild_proposal_id was retired with extract@1.7; "
                           "proposals are additive now, so judge the proposal itself")
             continue
+        if verdict == "reject" and unnamed_cover(item["label"], reason):
+            errors.append(describe_unnamed(item["label"]))
+            continue
         shown = item.get("shown")
         if item["item_type"] == "episode":
             shown = (rec.get("summary") or "").strip() or shown
         saved.append({**item, "verdict": verdict, "reason": reason, "rebuild_proposal_id": None, "summary": shown})
+
+    # Chained rejections: "duplicate of EP21" is refused when EP21 is rejected outright too.
+    # Judge against what this run already holds plus this call, so a partial re-record is checked whole.
+    combined = {**_run_verdicts(store, run_id), **{s["label"]: (s["verdict"], s["reason"]) for s in saved}}
+    broken = broken_coverage(combined, run_name=_run_name(run["started_at"]),
+                             other_runs=_other_run_verdicts(store, run_id))
+    this_call = {s["label"] for s in saved}
+    for label, refs in broken.items():
+        if label in this_call:
+            errors.append(describe(label, refs))
+        else:
+            errors.append(f"{describe(label, refs)} (recorded earlier; record it again)")
+    saved = [s for s in saved if s["label"] not in broken]
 
     missing = [label for label, i in items.items() if i["item_id"] not in {s["item_id"] for s in saved}]
     store.save(run_id, saved)
@@ -449,12 +492,17 @@ def confirm(
     reviewer: Optional[str] = None,
     review_db: Optional[Path] = None,
     proposals_dir: Optional[Path] = None,
+    allow_chained_rejections: bool = False,
 ) -> dict[str, Any]:
     """Record the user's verdicts for a run: its recommendations, with overrides.
 
     `overrides` maps a label (EP3, DOC1) or item id to approve / reject;
     `skip` leaves those items in the queue. A flagged item without an
     override is left in the queue too.
+
+    Before changing anything, refuses verdicts that would leave a chained
+    rejection ("duplicate of EP21" with EP21 rejected too), unless
+    `allow_chained_rejections` says the user accepts losing both.
     """
     from server.core.config import default_reviewer
     from server.proposals import get_proposal, review_proposal
@@ -476,6 +524,25 @@ def confirm(
     bad = [f"{k}: {v!r}" for k, v in overrides.items() if v not in ("approve", "reject")]
     if bad:
         raise ValueError("Overrides must be approve or reject: " + ", ".join(bad))
+
+    if not allow_chained_rejections:
+        final_view = _run_verdicts(store, run_id)
+        for r in store.recommendations(run_id):
+            if r["status"] != "pending":
+                continue
+            label, item_id = r["label"], r["item_id"]
+            if label in skip_keys or item_id in skip_keys:
+                final_view[label] = ("flag", r["reason"])
+            else:
+                final_view[label] = (overrides.get(label) or overrides.get(item_id) or r["verdict"], r["reason"])
+        broken = broken_coverage(final_view, run_name=_run_name(run["started_at"]),
+                                 other_runs=_other_run_verdicts(store, run_id))
+        if broken:
+            raise ValueError(
+                "These verdicts would reject items whose content nothing keeps: "
+                + " ".join(describe(label, refs) for label, refs in broken.items())
+                + " Override one of each pair to approve, skip it, or confirm with "
+                  "allow_chained_rejections if losing both is intended. Nothing was changed.")
 
     done: dict[str, list[str]] = {"approved": [], "rejected": [], "left_in_queue": [], "already_decided": [], "errors": []}
     # What this call approved, for go_live: a doc's id is its rebuild's when one was drafted.

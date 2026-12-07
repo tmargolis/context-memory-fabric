@@ -65,7 +65,7 @@ def test_a_plain_reject_cannot_be_rebuilt(env):
     batch = _batch(env)
     doc = _label(batch, "Billing-Jobs")
     rec.record(env["store"], batch["run_id"],
-               [{"label": i["label"], "verdict": "reject", "reason": "duplicate"} for i in batch["items"]],
+               [{"label": i["label"], "verdict": "reject", "reason": "process narration"} for i in batch["items"]],
                proposals_dir=env["docs"])
     with pytest.raises(ValueError, match="not rejected with a reason starting 'rebuild:'"):
         _rebuild(env, batch["run_id"], doc, "x")

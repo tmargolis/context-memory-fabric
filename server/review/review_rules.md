@@ -20,11 +20,21 @@ Approve:
 Reject:
 - **Process narration:** "the assistant investigated…", "planned to read the file…", kickoffs and search steps with no result.
 - **Questions with no answer** in the episode.
-- **Duplicates** of another item in this batch, or of something the conversation already recorded better (prefer the merged, fuller one).
+- **Duplicates** of another item in this batch, or of something the conversation already recorded better (prefer the merged, fuller one). See "Duplicates keep one" below.
 - **Cross-run duplicates:** an episode with `likely_duplicate_of` has the same source transcript windows as an item in a run still awaiting confirmation, or earlier in this batch. Reject it as a duplicate of the named item, unless this one is clearly fuller, in which case flag both so the user chooses. `same_thread_as` is weaker (the same thread under another conversation): compare the statements and reject only a real duplicate.
 - **Short-lived churn:** an intermediate plan or guess that was revised within the same working session before anything was acted on (e.g. "will use X" → minutes later "actually Y"). The newer episode covers it. If the earlier state was actually in effect, approve it instead (see above).
 - One-off task chatter, transient drafts, casual remarks, speculation.
 - Facts the code or repository itself already records (function names, file layout), unless the episode adds why.
+
+**Duplicates keep one.** A reason that says another item covers this one ("duplicate of EP21", "covered by EP23", "EP13 records the result", "Nov 29 EP5") is valid only if that item is kept: approved, flagged, or rejected with `rebuild:` that keeps this content. Settle each group of duplicates together, never one item at a time:
+- If the content is worth keeping, approve the fuller item (or rebuild it) and reject the others as its duplicates. Two items are never each other's only cover: rejecting EP10 as a duplicate of EP12 and EP12 as a duplicate of EP10 loses both.
+- If none is worth keeping, reject each for its own reason ("process narration", "question with no answer") and don't name the other item.
+- For a cross-run duplicate, check the earlier item's verdict; if it was rejected, judge this one on its own.
+`record_review_recommendations` refuses a rejection whose every named cover is rejected outright, and says which; fix it and record that item again. This applies to docs too ("DOC2 duplicates DOC1").
+
+**Name the cover.** A rejection that says something else holds this content ("duplicate", "superseded", "covered by") names it: an item label (EP#/DOC#, or "Nov 29 EP5" for another run), or a specific home outside the batch (the live page, a named README or file). "Later versions", "v6 to v9" or "the newer one" can't be checked; `record_review_recommendations` refuses them.
+
+**A series keeps its story.** When the batch holds a series of snapshots of the same thing (version pages v5…v9, successive plans or designs), judge the series together, not one item at a time: rejecting each because a later one supersedes it, and the newest because it is point-in-time, loses the whole history. Instead, reject one item (usually the newest) with `rebuild:` and rebuild it into a single item that compiles the series' key points and a dated timeline of what changed between versions. Reject the rest as covered by that rebuild ("covered by DOC6's rebuild"). For episodes, the superseded-states rule above still applies: states that were in effect stay approved.
 
 Watch for misattribution: in a subagent conversation, the "user" turns are the parent agent's instructions. An episode that says "The user decided…" about agent work is wrong; reject it, or approve only if the decision really was the user's and relayed.
 

@@ -2028,9 +2028,18 @@ async def confirm_review_recommendations(
         Optional[str],
         Field(description="Who is confirming. Defaults to CMF_REVIEWER, else the OS login name."),
     ] = None,
+    allow_chained_rejections: Annotated[
+        bool,
+        Field(description="Only when the user says so: confirm even though an item rejected as a duplicate "
+                          "of (or covered by) another item would lose its content because that item is rejected too."),
+    ] = False,
 ) -> str:
     """Confirm a nightly review run and make it live: record the verdicts, apply the approved docs,
     and start promoting the approved episodes. One call does all three.
+
+    Refuses, changing nothing, when the verdicts (with overrides and skips) would reject an item as
+    covered by another item that is rejected too. Show the user the pairs and ask which to keep;
+    pass allow_chained_rejections only if they say losing both is intended.
 
     WHEN TO USE:
     - Only when the user says yes to a run ("yes", "confirm", "yes but EP3 approve and skip DOC1").
@@ -2050,7 +2059,8 @@ async def confirm_review_recommendations(
 
     try:
         with RecommendationStore() as store:
-            result = confirm(store, run_id, overrides=overrides, skip=skip, reviewer=reviewer)
+            result = confirm(store, run_id, overrides=overrides, skip=skip, reviewer=reviewer,
+                             allow_chained_rejections=allow_chained_rejections)
     except ValueError as e:
         return f"Could not confirm: {e}"
     live = go_live(result)
